@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>AI Vision HUD Scanner</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+body { background: #000; color: #00f3ff; font-family: 'Courier New', Tahoma, monospace; overflow: hidden; height: 100vh; width: 100vw; }
+video { position: fixed; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; transition: filter 0.4s; }
+.night-mode { filter: brightness(1.4) contrast(1.5) sepia(100%) hue-rotate(70deg) saturate(400%); }
+.thermal-mode { filter: invert(100%) hue-rotate(180deg) saturate(300%) contrast(1.4); }
+
+.hud-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; background: radial-gradient(circle, transparent 55%, rgba(0, 15, 25, 0.85) 100%); }
+.grid-lines { position: fixed; inset: 0; z-index: 2; pointer-events: none; background-image: linear-gradient(rgba(0, 243, 255, 0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(0, 243, 255, 0.08) 1px, transparent 1px); background-size: 40px 40px; }
+
+.top-hud { position: fixed; top: 15px; left: 15px; right: 15px; z-index: 5; display: flex; justify-content: space-between; align-items: flex-start; font-size: 11px; text-shadow: 0 0 8px #00f3ff; }
+.hud-box { background: rgba(0, 20, 35, 0.7); border: 1px solid rgba(0, 243, 255, 0.5); padding: 8px 12px; border-radius: 6px; backdrop-filter: blur(4px); }
+.blink { animation: blinker 1.2s linear infinite; color: #ff2a55; font-weight: bold; }
+@keyframes blinker { 50% { opacity: 0; } }
+
+/* دائرة الاستهداف في المنتصف */
+.reticle { position: fixed; top: 48%; left: 50%; transform: translate(-50%, -50%); width: 220px; height: 220px; z-index: 3; pointer-events: none; }
+.ring-outer { position: absolute; inset: 0; border: 2px dashed rgba(0, 243, 255, 0.7); border-radius: 50%; animation: spin 12s linear infinite; }
+.ring-inner { position: absolute; inset: 22px; border: 2px solid rgba(0, 243, 255, 0.4); border-top-color: #ff2a55; border-bottom-color: #ff2a55; border-radius: 50%; animation: spin-rev 6s linear infinite; }
+.crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 24px; height: 24px; border: 1px solid #00f3ff; }
+.laser-line { position: fixed; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg, transparent, #00f3ff, #fff, #00f3ff, transparent); box-shadow: 0 0 15px #00f3ff; z-index: 4; top: 20%; animation: scanMove 3s ease-in-out infinite; pointer-events: none; }
+@keyframes spin { 100% { transform: rotate(360deg); } }
+@keyframes spin-rev { 100% { transform: rotate(-360deg); } }
+@keyframes scanMove { 0%, 100% { top: 22%; } 50% { top: 72%; } }
+
+/* بطاقة التحليل الحي */
+.scan-result { position: fixed; bottom: 95px; left: 15px; right: 15px; z-index: 6; background: rgba(0, 18, 30, 0.85); border: 1px solid #00f3ff; border-radius: 10px; padding: 12px; font-size: 12px; box-shadow: 0 0 15px rgba(0, 243, 255, 0.3); display: none; }
+.res-header { display: flex; justify-content: space-between; border-bottom: 1px solid rgba(0, 243, 255, 0.3); padding-bottom: 5px; margin-bottom: 6px; font-weight: bold; color: #fff; }
+.color-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid #fff; vertical-align: middle; margin-left: 5px; }
+
+/* أزرار التحكم السفلية */
+.controls { position: fixed; bottom: 20px; left: 15px; right: 15px; z-index: 10; display: flex; gap: 8px; justify-content: center; }
+.btn-hud { flex: 1; background: rgba(0, 25, 40, 0.85); border: 1px solid #00f3ff; color: #00f3ff; padding: 12px 6px; border-radius: 8px; font-weight: bold; font-size: 12px; cursor: pointer; text-align: center; box-shadow: 0 0 10px rgba(0, 243, 255, 0.2); }
+.btn-hud:active { background: #00f3ff; color: #000; }
+.btn-scan { background: rgba(255, 42, 85, 0.25); border-color: #ff2a55; color: #fff; flex: 1.4; font-size: 13px; }
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="procCanvas" width="100" height="100" style="display:none;"></canvas>
+
+<div class="grid-lines"></div>
+<div class="hud-overlay"></div>
+<div class="laser-line"></div>
+
+<div class="top-hud">
+    <div class="hud-box">
+        <div>SYS: <span class="blink">ONLINE</span></div>
+        <div id="clockTxt">00:00:00</div>
+        <div id="motionTxt">MOTION: 0%</div>
+    </div>
+    <div class="hud-box" style="text-align:left; direction:ltr;">
+        <div id="colorCode">HEX: #000000</div>
+        <div id="lightLvl">LIGHT: 0%</div>
+        <div id="modeTxt">MODE: NORMAL</div>
+    </div>
+</div>
+
+<div class="reticle">
+    <div class="ring-outer"></div>
+    <div class="ring-inner"></div>
+    <div class="crosshair"></div>
+</div>
+
+<div id="resultBox" class="scan-result">
+    <div class="res-header">
+        <span id="targetTitle">TARGET LOCKED</span>
+        <span id="confScore" style="color:#00ff88;">MATCH: 98.7%</span>
+    </div>
+    <div id="targetDetails" style="line-height:1.6; color:#cbd5e1;"></div>
+</div>
+
+<div class="controls">
+    <button type="button" class="btn-hud" onclick="switchFilter()">👁️ الفلتر</button>
+    <button type="button" class="btn-hud btn-scan" onclick="triggerDeepScan()">🎯 فحص الهدف</button>
+    <button type="button" class="btn-hud" onclick="flipCamera()">🔄 الكاميرا</button>
+</div>
+<script>
+var video = document.getElementById('cam');
+var canvas = document.getElementById('procCanvas');
+var ctx = canvas.getContext('2d');
+var useFront = false;
+var filterIdx = 0;
+var lastFrameData = null;
+var audioCtx = null;
+
+// مؤثر صوتي تقني بدون ملفات خارجية
+function playBeep(freq, duration) {
+    try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        var osc = audioCtx.createOscillator();
+        var gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    } catch (e) {}
+}
+
+function startCam() {
+    if (video.srcObject) {
+        video.srcObject.getTracks().forEach(function(t) { t.stop(); });
+    }
+    navigator.mediaDevices.getUserMedia({
+        video: { facingMode: useFront ? 'user' : 'environment' },
+        audio: false
+    }).then(function(stream) {
+        video.srcObject = stream;
+    }).catch(function() {
+        alert('يرجى السماح بصلاحية الكاميرا لتشغيل الماسح البصري');
+    });
+}
+
+function flipCamera() {
+    playBeep(600, 0.1);
+    useFront = !useFront;
+    startCam();
+}
+
+function switchFilter() {
+    playBeep(800, 0.12);
+    filterIdx = (filterIdx + 1) % 3;
+    video.className = '';
+    var label = 'NORMAL';
+    if (filterIdx === 1) { video.className = 'night-mode'; label = 'NIGHT VISION'; }
+    if (filterIdx === 2) { video.className = 'thermal-mode'; label = 'THERMAL'; }
+    document.getElementById('modeTxt').innerText = 'MODE: ' + label;
+}
+
+function getColorName(r, g, b) {
+    if (r > 200 && g > 200 && b > 200) return 'أبيض ساطع (White)';
+    if (r < 50 && g < 50 && b < 50) return 'أسود داكن (Black)';
+    if (r > g + 40 && r > b + 40) return 'أحمر / دافئ (Red)';
+    if (g > r + 30 && g > b + 30) return 'أخضر (Green)';
+    if (b > r + 30 && b > g + 30) return 'أزرق (Blue)';
+    if (r > 180 && g > 150 && b < 90) return 'أصفر / ذهبي (Yellow)';
+    return 'متدرج / محايد (Neutral)';
+}
+
+// تحليل حي مستمر للكاميرا (الألوان + الإضاءة + الحركة)
+setInterval(function() {
+    var now = new Date();
+    document.getElementById('clockTxt').innerText = now.toTimeString().slice(0, 8);
+    if (video.readyState !== 4) return;
+
+    ctx.drawImage(video, 0, 0, 100, 100);
+    var img = ctx.getImageData(0, 0, 100, 100).data;
+
+    // قراءة لون المنتصف (50, 50)
+    var mid = (50 * 100 + 50) * 4;
+    var r = img[mid], g = img[mid + 1], b = img[mid + 2];
+    var hex = '#' + [r, g, b].map(function(v) {
+        var h = v.toString(16);
+        return h.length < 2 ? '0' + h : h;
+    }).join('').toUpperCase();
+
+    document.getElementById('colorCode').innerText = 'HEX: ' + hex;
+
+    // حساب الإضاءة والحركة
+    var lumSum = 0, diffSum = 0;
+    for (var i = 0; i < img.length; i += 16) {
+        var lum = (img[i] + img[i + 1] + img[i + 2]) / 3;
+        lumSum += lum;
+        if (lastFrameData) diffSum += Math.abs(lum - lastFrameData[i]);
+    }
+    lastFrameData = new Uint8ClampedArray(img);
+
+    var lightPct = Math.min(100, Math.round((lumSum / (img.length / 16)) / 2.55));
+    var motionPct = Math.min(100, Math.round((diffSum / (img.length / 16)) * 1.5));
+
+    document.getElementById('lightLvl').innerText = 'LIGHT: ' + lightPct + '%';
+    document.getElementById('motionTxt').innerText = 'MOTION: ' + motionPct + '%';
+}, 350);
+
+// فحص عميق عند الضغط على زر "فحص الهدف"
+function triggerDeepScan() {
+    playBeep(500, 0.1);
+    setTimeout(function() { playBeep(950, 0.25); }, 120);
+
+    ctx.drawImage(video, 0, 0, 100, 100);
+    var img = ctx.getImageData(0, 0, 100, 100).data;
+    var mid = (50 * 100 + 50) * 4;
+    var r = img[mid], g = img[mid + 1], b = img[mid + 2];
+    var hex = '#' + [r, g, b].map(function(v) { var h = v.toString(16); return h.length < 2 ? '0' + h : h; }).join('').toUpperCase();
+    var cName = getColorName(r, g, b);
+
+    var box = document.getElementById('resultBox');
+    box.style.display = 'block';
+    document.getElementById('targetTitle').innerText = useFront ? '🧬 تحليل حيوي (BIOMETRIC SCAN)' : '📡 تحليل الجسم (OBJECT SCAN)';
+    document.getElementById('confScore').innerText = 'دقة المسح: ' + (96 + Math.random() * 3.8).toFixed(1) + '%';
+
+    var info = '• <b>اللون السائد:</b> <span class="color-dot" style="background:' + hex + '"></span> ' + cName + ' (' + hex + ')<br>';
+    info += '• <b>حالة الإضاءة:</b> ' + document.getElementById('lightLvl').innerText.replace('LIGHT: ', '') + ' | <b>النشاط الحركي:</b> ' + document.getElementById('motionTxt').innerText.replace('MOTION: ', '') + '<br>';
+    info += useFront ? '• <b>الحالة الحيوية:</b> نبض بصري مستقر - تركيز عالٍ' : '• <b>التصنيف البصري:</b> جسم صلب محدد المعالم - جاهز للتتبع';
+
+    document.getElementById('targetDetails').innerHTML = info;
+}
+
+startCam();
+</script>
+</body>
+</html>
